@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+
+"""
+Lab 1 Plot Generator
+--------------------
+This script reads the Excel files from Lab 1 and creates:
+
+1) GM plateau plot (counts vs voltage)
+2) Frequency plots for:
+   - Background counts
+   - Source counts
+   - Background-corrected source counts
+
+ Raw Data Folders:
+  - Lab 1 Procedure 1 DATA.xlsx
+  - Lab 1 Procedure 2 Dry Run.xlsx
+  - Lab 1 Procedure 2 Sample Run.xlsx
+"""
+
+from pathlib import Path
+from math import lgamma, exp, log
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+
+
+# File locations (everything should be in same folder)
+
+
+folder = Path(__file__).parent
+
+plateau_file = folder / "Lab 1 Procedure 1 DATA.xlsx"
+background_file = folder / "Lab 1 Procedure 2 Dry Run.xlsx"
+source_file = folder / "Lab 1 Procedure 2 Sample Run.xlsx"
+
+# Output image names
+plateau_plot_name = folder / "lab1_plateau_plot.png"
+bg_plot_name = folder / "lab1_partB_background_freq.png"
+src_plot_name = folder / "lab1_partB_source_freq.png"
+corr_plot_name = folder / "lab1_partB_corrected_freq.png"
+
+
+
+# Helper Functions
+
+
+def get_plateau_data(filename):
+    """Reads voltage and counts for the GM plateau."""
+    raw = pd.read_excel(filename, header=None)
+
+    data = raw[[1, 2]].copy()
+    data.columns = ["Voltage", "Counts"]
+
+    data["Voltage"] = pd.to_numeric(data["Voltage"], errors="coerce")
+    data["Counts"] = pd.to_numeric(data["Counts"], errors="coerce")
+
+    return data.dropna().reset_index(drop=True)
+
+
+def get_run_counts(filename):
+    """
+    Reads run number and counts from the statistics Excel files.
+    Looks for the row labeled 'Number'.
+    """
+    raw = pd.read_excel(filename, header=None)
+
+    # Find header row
+    header_index = raw.index[
+        raw.iloc[:, 0].astype(str).str.strip().eq("Number")
+    ]
+
+    if len(header_index) == 0:
+        raise ValueError("Could not find header row labeled 'Number'.")
+
+    start_row = int(header_index[0]) + 1
+
+    df = raw.iloc[start_row:, [0, 2]].copy()
+    df.columns = ["Run", "Counts"]
+
+    df["Run"] = pd.to_numeric(df["Run"], errors="coerce")
+    df["Counts"] = pd.to_numeric(df["Counts"], errors="coerce")
+
+    return df.dropna().astype({"Run": int, "Counts": int}).reset_index(drop=True)
+
+
+def poisson_probability(k, lam):
+    """ Stable Poisson probability calculation using log factorial."""
+    if lam <= 0:
+        return 1.0 if k == 0 else 0.0
+    return exp(-lam + k * log(lam) - lgamma(k + 1))
+
+
+def make_frequency_table(count_array):
+    """
+    Builds a table containing:
+    - Measured frequency
+    - Expected Poisson frequency
+    - Expected Gaussian frequency
+    """
+
+    counts_int = np.round(count_array).astype(int)
+    k_min = counts_int.min()
+    k_max = counts_int.max()
+
+    k_values = np.arange(k_min, k_max + 1)
+
+    # Measured frequency
+    measured = np.array([(counts_int == k).sum() for k in k_values])
+
+    # Poisson model
+    lam = np.mean(count_array)
+    poisson_expected = np.array(
+        [poisson_probability(k, lam) for k in k_values]
+    ) * len(count_array)
+
+    # Gaussian model
+    mu = np.mean(count_array)
+    sigma = np.std(count_array, ddof=1)
+
+    if sigma == 0:
+        gaussian_expected = np.zeros_like(k_values)
+        gaussian_expected[k_values == int(round(mu))] = len(count_array)
+    else:
+        gaussian_expected = (
+            (1 / (sigma * np.sqrt(2 * np.pi)))
+            * np.exp(-0.5 * ((k_values - mu) / sigma) ** 2)
+            * len(count_array)
+        )
+
+    return pd.DataFrame({
+        "Counts": k_values,
+        "Measured": measured,
+        "Poisson": poisson_expected,
+        "Gaussian": gaussian_expected
+    })
+
+
+def plot_frequency(df, title, output_name):
+    """Creates bar + line plot for frequency comparison."""
+    plt.figure()
+
+    x = df["Counts"].to_numpy()
+
+    plt.bar(x, df["Measured"], width=0.9, label="Measured")
+    plt.plot(x, df["Poisson"], marker="o", label="Poisson")
+    plt.plot(x, df["Gaussian"], marker="s", label="Gaussian")
+
+    plt.xlabel("Counts per 10 s")
+    plt.ylabel("Frequency")
+    plt.title(title)
+    plt.legend()
+
+    plt.tight_layout()
+    plt.savefig(output_name, dpi=250)
+    plt.close()
+
+
+ 
+# Main Program
+
+
+def main():
+
+    # -------- Plateau --------
+    plateau_data = get_plateau_data(plateau_file)
+
+    plt.figure()
+    plt.plot(
+        plateau_data["Voltage"],
+        plateau_data["Counts"],
+        marker="o"
+    )
+    plt.xlabel("Voltage (V)")
+    plt.ylabel("Counts (30 s)")
+    plt.title("GM Plateau Curve")
+    plt.grid(True)
+    plt.tight_layout()
+    plt.savefig(plateau_plot_name, dpi=250)
+    plt.close()
+
+    # -------- Statistics --------
+    background = get_run_counts(background_file)
+    source = get_run_counts(source_file)
+
+    combined = pd.merge(background, source, on="Run")
+    combined.columns = ["Run", "Background", "Source"]
+
+    bg_counts = combined["Background"].to_numpy()
+    src_counts = combined["Source"].to_numpy()
+
+    bg_mean = np.mean(bg_counts)
+    corrected_counts = src_counts - bg_mean
+
+    # Generate frequency tables and plots
+    plot_frequency(
+        make_frequency_table(bg_counts),
+        "Background Counts (10 s)",
+        bg_plot_name
+    )
+
+    plot_frequency(
+        make_frequency_table(src_counts),
+        "Source Counts (10 s)",
+        src_plot_name
+    )
+
+    plot_frequency(
+        make_frequency_table(corrected_counts),
+        "Background-Corrected Source (10 s)",
+        corr_plot_name
+    )
+
+    print("Plots successfully created:")
+    print(" -", plateau_plot_name.name)
+    print(" -", bg_plot_name.name)
+    print(" -", src_plot_name.name)
+    print(" -", corr_plot_name.name)
+
+
+if __name__ == "__main__":
+    main()
